@@ -1,0 +1,116 @@
+================================================================================
+                 ConTrack 命令手册  (/home/xhz/ConTrack, conda 环境: isaaclab)
+================================================================================
+# 流程: 步骤0 资产准备(一次性) → 步骤1 训练 → 步骤2 评估/Play   (仅 Isaac Sim,无 sim2sim/真机)
+# 任务: xArm7 机械臂 + XHand 灵巧手,跟踪参考手部轨迹(*.h5)。
+# 自带 rsl_rl_contrack,脚本自动加 sys.path,无需 PYTHONPATH;从仓库根运行即可。
+
+
+================================================================================ 安装 (通用,一次性)
+(1) conda activate isaaclab
+(2) pip install -r requirements.txt
+(3) pip install -e source/ConTrack                # 注册 gym 任务
+(4) python scripts/list_envs.py                   # 列出全部 Task ID
+
+
+################################################################################
+#                     本体: xArm7 + XHand (灵巧手,左/右)
+#   Task: Isaac-Xarm-Xhand-Mimic-Manager-v0(训练) / ...-Play-v0(回放)
+#   --experiment_name XarmXhand → 日志 logs/rsl_rl/XarmXhand/<数据集名-时间戳>/
+#   (不带时默认 XarmXhand-Mimic;步骤1/2 的路径都按 XarmXhand 写,务必同步)
+################################################################################
+# 参考轨迹(--data,任选一个,即要模仿的手部动作):
+#   data/xhand/dexterhand-Cuboid_00-fps_20-xarm7_xhand-5880_5940.h5
+#   data/xhand/dexterhand-Cuboid_01-fps_20-xarm7_xhand-7824_7864.h5
+#   data/xhand/dexterhand-Cylinder_00-fps_20-xarm7_xhand-3600_3700.h5
+#   data/xhand/dexterhand-Ring_00-fps_20-xarm7_xhand-10240_10340.h5
+
+──── 步骤0  资产准备 (一次性,训练前必做: 生成简化碰撞网格 + URDF→USD)
+(1) python assets/simplify_mesh.py
+(2) python scripts/tools/convert_urdf.py \
+      assets/urdf_simplify_collision/xarm_xhand_left-simplified.urdf \
+      assets/usd/xarm_xhand_left/xarm_xhand_left.usd \
+      --merge-joints \
+      --joint-stiffness 0.0 \
+      --joint-damping 0.0 \
+      --joint-target-type none \
+      --headless \
+      --fix-base
+(3) python scripts/tools/convert_urdf.py \
+      assets/urdf_simplify_collision/xarm_xhand_right-simplified.urdf \
+      assets/usd/xarm_xhand_right/xarm_xhand_right.usd \
+      --merge-joints \
+      --joint-stiffness 0.0 \
+      --joint-damping 0.0 \
+      --joint-target-type none \
+      --headless \
+      --fix-base
+
+──── 步骤1  训练
+# 显存紧就调小 --num_envs(本机 12G 建议 1000~2000;README 的 8000 对应 24G)
+# 日志默认 tensorboard;要用 wandb 加: --logger wandb --log_project_name ConTrack
+# checkpoint 默认每 100 迭代存一次(save_interval=100),加 --save_interval N 可覆盖
+(1) 单卡:
+    CUDA_VISIBLE_DEVICES=0 python scripts/rsl_rl/train.py \
+      --task Isaac-Xarm-Xhand-Mimic-Manager-v0 \
+      --data data/xhand/dexterhand-Cuboid_00-fps_20-xarm7_xhand-5880_5940.h5 \
+      --experiment_name XarmXhand \
+      --num_envs 2000 \
+      --headless
+(2) 多卡 DDP (--num_envs 为“每卡”值,必须带 --distributed):
+    python -m torch.distributed.run --standalone --nproc-per-node=2 \
+      scripts/rsl_rl/train.py \
+      --task Isaac-Xarm-Xhand-Mimic-Manager-v0 \
+      --data data/xhand/dexterhand-Cuboid_00-fps_20-xarm7_xhand-5880_5940.h5 \
+      --experiment_name XarmXhand \
+      --num_envs 2000 \
+      --headless \
+      --distributed
+(3) 看曲线 (tensorboard):
+    tensorboard --logdir logs/rsl_rl/XarmXhand --host 0.0.0.0 --port 6006
+
+──── 步骤1.5  后台跑训练 (推荐: run_train.sh + tmux,断 SSH 不中断)
+# run_train.sh 把"步骤1 的整条训练命令"丢进 tmux 后台跑:自动 conda activate + tee 日志到 logs/launch/。
+# 用法: ./run_train.sh <会话名> <步骤1 的完整训练命令...>     从仓库根运行,会话名自取(如 ct / ct1)。
+(1) 单卡 (会话名 ct):
+    ./run_train.sh ct python scripts/rsl_rl/train.py \
+      --task Isaac-Xarm-Xhand-Mimic-Manager-v0 \
+      --data data/xhand/dexterhand-Cuboid_00-fps_20-xarm7_xhand-5880_5940.h5 \
+      --experiment_name XarmXhand \
+      --num_envs 2000 \
+      --headless
+(2) 指定显卡 (CUDA_VISIBLE_DEVICES 作为训练命令的首个参数,放在 python 前):
+    ./run_train.sh ct1 CUDA_VISIBLE_DEVICES=1 python scripts/rsl_rl/train.py \
+      --task Isaac-Xarm-Xhand-Mimic-Manager-v0 \
+      --data data/xhand/dexterhand-Cylinder_00-fps_20-xarm7_xhand-3600_3700.h5 \
+      --experiment_name XarmXhand \
+      --num_envs 2000 \
+      --headless
+(3) 多卡 DDP (--num_envs 为"每卡"值,必带 --distributed):
+    ./run_train.sh ct_ddp python -m torch.distributed.run --standalone --nproc-per-node=2 \
+      scripts/rsl_rl/train.py \
+      --task Isaac-Xarm-Xhand-Mimic-Manager-v0 \
+      --data data/xhand/dexterhand-Cuboid_00-fps_20-xarm7_xhand-5880_5940.h5 \
+      --experiment_name XarmXhand \
+      --num_envs 2000 \
+      --headless \
+      --distributed
+(4) 换 conda 环境 / 跳过激活 (CONDA_ENV 作为 run_train.sh 前的环境变量):
+    CONDA_ENV=isaaclab2 ./run_train.sh ct python scripts/rsl_rl/train.py ... --headless   # 换环境
+    CONDA_ENV=          ./run_train.sh ct python scripts/rsl_rl/train.py ... --headless   # 已在环境内,跳过激活
+# 管理会话:
+    tmux attach -t ct              # 实时查看 (脱离: 先按 Ctrl-b 再按 d,训练不中断)
+    tmux ls                        # 列出所有会话
+    tmux kill-session -t ct        # 停止训练
+    tail -f logs/launch/ct_*.log   # 只跟踪日志,不进 tmux
+
+──── 步骤2  评估 / 回放 (Play)
+# Play 任务总是从参考第一帧开始;视频写到 <run>/videos/train/
+# <run> = 步骤1 生成的运行目录名(数据集名-时间戳);model_<iter>.pt 为某个 checkpoint
+(1) python scripts/rsl_rl/play.py \
+      --task Isaac-Xarm-Xhand-Mimic-Manager-Play-v0 \
+      --session logs/rsl_rl/XarmXhand/<run> \
+      --checkpoint logs/rsl_rl/XarmXhand/<run>/model_<iter>.pt \
+      --num_envs 9 \
+      --video --video_length 500 \
+      --headless
